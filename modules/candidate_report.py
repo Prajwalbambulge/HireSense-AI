@@ -1,0 +1,285 @@
+import pandas as pd
+from pathlib import Path
+
+
+def generate_candidate_report(candidate_id):
+
+    candidates_path = Path("data/candidates.csv")
+    results_path = Path("data/assessment_results.csv")
+
+    if not candidates_path.exists():
+        return None
+
+    candidates = pd.read_csv(candidates_path)
+
+    candidate = candidates[
+        candidates["Candidate ID"] == candidate_id
+    ]
+
+    if candidate.empty:
+        return None
+
+    candidate = candidate.iloc[0]
+
+    report = {
+        "Candidate ID": candidate_id,
+        "Candidate Name": candidate["Name"],
+        "Email": candidate["Email"],
+        "Position": candidate["Position"],
+        "Experience": candidate["Experience"]
+    }
+
+    aptitude_score = None
+    dsa_score = None
+
+    if results_path.exists():
+
+        results = pd.read_csv(results_path)
+
+        candidate_results = results[
+            results["Candidate ID"] == candidate_id
+        ]
+
+        for _, row in candidate_results.iterrows():
+
+            if row["Assessment"] == "Aptitude":
+                aptitude_score = float(row["Score (%)"])
+
+            elif row["Assessment"] == "DSA":
+                dsa_score = float(row["Score (%)"])
+
+    report["Aptitude Score"] = aptitude_score
+    report["DSA Score"] = dsa_score
+
+    available_scores = [
+        score for score in [aptitude_score, dsa_score]
+        if score is not None
+    ]
+
+    overall_score = (
+        sum(available_scores) / len(available_scores)
+        if available_scores else None
+    )
+
+    report["Overall Score"] = (
+        round(overall_score, 2)
+        if overall_score is not None else None
+    )
+
+    if overall_score is None:
+        recommendation = "Assessment Pending"
+    elif overall_score >= 75:
+        recommendation = "Strong Performance"
+    elif overall_score >= 50:
+        recommendation = "Moderate Performance"
+    else:
+        recommendation = "Needs Improvement"
+
+    report["Recommendation"] = recommendation
+
+    return report
+
+from reportlab.lib.pagesizes import A4
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle
+)
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import inch
+from io import BytesIO
+
+
+def create_pdf_report(report):
+
+    buffer = BytesIO()
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=40,
+        leftMargin=40,
+        topMargin=40,
+        bottomMargin=40
+    )
+
+    styles = getSampleStyleSheet()
+
+    content = []
+
+    content.append(
+        Paragraph(
+            "HireSense AI - Candidate Assessment Report",
+            styles["Title"]
+        )
+    )
+
+    content.append(Spacer(1, 20))
+
+    content.append(
+        Paragraph(
+            "Candidate Information",
+            styles["Heading2"]
+        )
+    )
+
+    candidate_data = [
+        ["Candidate ID", str(report["Candidate ID"])],
+        ["Name", str(report["Candidate Name"])],
+        ["Email", str(report["Email"])],
+        ["Position", str(report["Position"])],
+        ["Experience", str(report["Experience"])]
+    ]
+
+    table = Table(candidate_data, colWidths=[150, 330])
+
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), colors.lightgrey),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("PADDING", (0, 0), (-1, -1), 8)
+    ]))
+
+    content.append(table)
+
+    content.append(Spacer(1, 25))
+
+    content.append(
+        Paragraph(
+            "Assessment Performance",
+            styles["Heading2"]
+        )
+    )
+
+    aptitude = report["Aptitude Score"]
+    dsa = report["DSA Score"]
+    overall = report["Overall Score"]
+
+    performance_data = [
+        ["Assessment", "Score"],
+        [
+            "Aptitude",
+            f"{aptitude:.2f}%" if aptitude is not None else "Pending"
+        ],
+        [
+            "DSA",
+            f"{dsa:.2f}%" if dsa is not None else "Pending"
+        ],
+        [
+            "Overall",
+            f"{overall:.2f}%" if overall is not None else "Pending"
+        ]
+    ]
+
+    performance_table = Table(
+        performance_data,
+        colWidths=[240, 240]
+    )
+
+    performance_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.darkblue),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+        ("PADDING", (0, 0), (-1, -1), 8)
+    ]))
+
+    content.append(performance_table)
+
+    content.append(Spacer(1, 25))
+
+    content.append(
+        Paragraph(
+            "Recruitment Recommendation",
+            styles["Heading2"]
+        )
+    )
+
+    content.append(
+        Paragraph(
+            str(report["Recommendation"]),
+            styles["Normal"]
+        )
+    )
+
+    content.append(Spacer(1, 30))
+
+    content.append(
+        Paragraph(
+            "Generated by HireSense AI",
+            styles["Italic"]
+        )
+    )
+
+    document.build(content)
+
+    buffer.seek(0)
+
+    return buffer.getvalue()
+
+def send_assessment_result_email(report):
+
+    sender_email, sender_password = get_email_credentials()
+
+    if not sender_email or not sender_password:
+        return False, "Gmail credentials are missing."
+
+    # Send only when both assessments are completed
+    if report["Aptitude Score"] is None or report["DSA Score"] is None:
+        return False, "Both assessments are not completed yet."
+
+    try:
+        message = EmailMessage()
+
+        message["Subject"] = "HireSense AI - Assessment Results"
+        message["From"] = sender_email
+        message["To"] = report["Email"]
+
+        body = f"""
+Dear {report['Candidate Name']},
+
+Your HireSense AI assessments have been completed.
+
+Here are your results:
+
+Candidate Details:
+Name: {report['Candidate Name']}
+Position: {report['Position']}
+Candidate ID: {report['Candidate ID']}
+
+Assessment Performance:
+
+Aptitude Score: {report['Aptitude Score']}%
+DSA Score: {report['DSA Score']}%
+Overall Score: {report['Overall Score']}%
+
+Performance Recommendation:
+{report['Recommendation']}
+
+Thank you for participating in the HireSense AI recruitment process.
+
+We will contact you regarding the next recruitment steps.
+
+Regards,
+HireSense AI Recruitment Team
+"""
+
+        message.set_content(body)
+
+        context = ssl.create_default_context()
+
+        with smtplib.SMTP_SSL(
+            "smtp.gmail.com",
+            465,
+            timeout=30,
+            context=context
+        ) as server:
+
+            server.login(sender_email, sender_password)
+            server.send_message(message)
+
+        return True, "Assessment result email sent successfully!"
+
+    except Exception as error:
+        return False, f"Email sending failed: {error}"
