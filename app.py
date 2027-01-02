@@ -3,6 +3,7 @@ import streamlit as st
 from streamlit_autorefresh import st_autorefresh
 import secrets
 import pandas as pd
+import time
 
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -277,6 +278,61 @@ def send_assessment_result_once(candidate_id):
     else:
         st.warning(message)
 
+
+def secure_download_button(*args, allowed_roles=None, **kwargs):
+    """
+    Render a download button only for an authenticated user whose role
+    is permitted to access the current page.
+    """
+    if not st.session_state.get("logged_in", False):
+        st.error("Access denied. Please log in to download this file.")
+        return False
+
+    current_role = st.session_state.get("role")
+    current_page = globals().get("page")
+    permissions = globals().get("role_permissions", {})
+
+    if (
+        current_role not in permissions
+        or current_page not in permissions.get(current_role, [])
+        or (
+            allowed_roles is not None
+            and current_role not in allowed_roles
+        )
+    ):
+        st.error("Access denied. You do not have permission to download this file.")
+        return False
+
+    return st.download_button(*args, **kwargs)
+
+
+def read_validated_candidate_resume(resume_path):
+    """
+    Read a candidate resume only when it is a PDF inside data/resumes,
+    is a regular file, and does not exceed the 5 MB upload limit.
+    """
+    try:
+        resume_root = Path("data/resumes").resolve()
+        requested_path = Path(str(resume_path)).resolve()
+
+        requested_path.relative_to(resume_root)
+
+        if not requested_path.is_file():
+            return None
+
+        if requested_path.stat().st_size > 5 * 1024 * 1024:
+            return None
+
+        resume_bytes = requested_path.read_bytes()
+
+        if not resume_bytes.startswith(b"%PDF-"):
+            return None
+
+        return resume_bytes
+
+    except (OSError, ValueError, TypeError):
+        return None
+
 # --------------------------------------------------
 # PAGE CONFIGURATION
 # --------------------------------------------------
@@ -339,7 +395,7 @@ if assessment_token:
 
     st.subheader("Select Your Assessment")
 
-    
+
     active_assessment = (
         st.session_state.get("candidate_token") == assessment_token
         and st.session_state.get("candidate_assessment") in ["Aptitude", "DSA"]
@@ -410,7 +466,7 @@ if assessment_token:
 
 
 
-    
+
         if (
             st.session_state.get("candidate_token") == assessment_token
             and st.session_state.get("candidate_assessment") == assessment_type
@@ -581,6 +637,7 @@ if not assessment_token and not st.session_state.get("logged_in", False):
         "Track Application"
     ])
 
+
     # ----------------------------------------------
     # RECRUITER LOGIN
     # ----------------------------------------------
@@ -602,18 +659,53 @@ if not assessment_token and not st.session_state.get("logged_in", False):
 
         if st.button("Login", key="login_button"):
 
-            if login_user(username, password):
+            if "login_attempts" not in st.session_state:
+                st.session_state.login_attempts = 0
+
+            if "login_lock_until" not in st.session_state:
+                st.session_state.login_lock_until = 0
+
+            if time.time() < st.session_state.login_lock_until:
+
+                remaining = int(
+                    st.session_state.login_lock_until - time.time()
+                )
+
+                st.error(
+                    f"Too many failed attempts. "
+                    f"Try again in {remaining} seconds."
+                )
+
+            elif login_user(username, password):
+
+                st.session_state.login_attempts = 0
+                st.session_state.login_lock_until = 0
+
                 st.success("Login successful!")
                 st.rerun()
 
             else:
-                st.error("Invalid username or password.")
 
-    # ----------------------------------------------
-    # CANDIDATE APPLICATION TRACKING
-    # ----------------------------------------------
+                st.session_state.login_attempts += 1
 
-    
+                if st.session_state.login_attempts >= 5:
+
+                    st.session_state.login_lock_until = time.time() + 300
+
+                    st.error(
+                        "Too many failed attempts. "
+                        "Login locked for 5 minutes."
+                    )
+
+                else:
+
+                    st.error(
+                        f"Invalid username or password. "
+                        f"Attempts remaining: "
+                        f"{5 - st.session_state.login_attempts}"
+                    )
+
+
     with tracking_tab:
 
         st.subheader("Track Your Application")
@@ -788,34 +880,106 @@ if not assessment_token and not st.session_state.get("logged_in", False):
 
                         else:
                             st.info("Assessment completion is pending.")
-    
+
     st.stop()
+
 
 
 # --------------------------------------------------
 # SIDEBAR AND ROLE-BASED NAVIGATION
 # --------------------------------------------------
 
+# --------------------------------------------------
+# CANDIDATE ACCESS
+# --------------------------------------------------
+
 if assessment_token:
 
-    # Candidate access
     page = "Candidate Portal"
+
+# --------------------------------------------------
+# ADMIN / RECRUITER ACCESS
+# --------------------------------------------------
 
 else:
 
-    # Admin / Recruiter details
+    current_role = st.session_state.get("role")
+    current_username = st.session_state.get("username")
+
+    # --------------------------------------------------
+    # ROLE PERMISSIONS
+    # --------------------------------------------------
+
+    role_permissions = {
+
+        "Admin": [
+            "Home",
+            "Candidate Portal",
+            "Admin Management",
+            "Recruiter Dashboard",
+            "Resume Screening",
+            "Candidate Shortlisting",
+            "Aptitude Assessment",
+            "DSA Assessment",
+            "Performance Dashboard",
+            "Recruiter Analytics",
+            "Candidate Report",
+            "Candidate Ranking",
+            "Candidate Profile",
+            "Interview Management",
+            "Interview Feedback",
+            "Final Selection",
+            "Hiring Analytics",
+            "Email Notification History"
+        ],
+
+        "Recruiter": [
+            "Home",
+            "Recruiter Dashboard",
+            "Resume Screening",
+            "Candidate Shortlisting",
+            "Performance Dashboard",
+            "Recruiter Analytics",
+            "Candidate Report",
+            "Candidate Ranking",
+            "Email Notification History"
+        ]
+    }
+
+    # --------------------------------------------------
+    # VERIFY USER ROLE
+    # --------------------------------------------------
+
+    if not current_username or current_role not in role_permissions:
+
+        st.error("Unauthorized user. Please log in again.")
+        st.stop()
+
+    # --------------------------------------------------
+    # SIDEBAR USER INFORMATION
+    # --------------------------------------------------
+
     st.sidebar.success(
-        f"Logged in as: {st.session_state.get('username', 'User')}"
+        f"Logged in as: {current_username}"
     )
 
     st.sidebar.write(
-        f"Role: {st.session_state.get('role', 'Unknown')}"
+        f"Role: {current_role}"
     )
 
-    if st.sidebar.button("Logout"):
+    # --------------------------------------------------
+    # LOGOUT
+    # --------------------------------------------------
+
+    if st.sidebar.button("Logout", key="logout_button"):
+
         logout_user()
         st.rerun()
-    
+
+    # --------------------------------------------------
+    # CHANGE PASSWORD
+    # --------------------------------------------------
+
     with st.sidebar.expander("🔐 Change Password"):
 
         current_password = st.text_input(
@@ -836,17 +1000,20 @@ else:
             key="confirm_password"
         )
 
-        if st.button("Update Password"):
+        if st.button("Update Password", key="update_password_button"):
 
             if not current_password or not new_password or not confirm_password:
+
                 st.warning("Please fill in all fields.")
 
             elif new_password != confirm_password:
+
                 st.error("New passwords do not match.")
 
             else:
+
                 success, message = change_password(
-                    st.session_state.get("username"),
+                    current_username,
                     current_password,
                     new_password
                 )
@@ -856,122 +1023,35 @@ else:
                 else:
                     st.error(message)
 
+    # --------------------------------------------------
+    # ROLE-BASED NAVIGATION
+    # --------------------------------------------------
 
-    role = st.session_state.get("role")
-
-    if role == "Admin":
-
-        menu_options = [
-            "Home",
-            "Candidate Portal",
-            "Admin Management",
-            "Recruiter Dashboard",
-            "Resume Screening",
-            "Candidate Shortlisting",
-            "Aptitude Assessment",
-            "DSA Assessment",
-            "Performance Dashboard",
-            "Recruiter Analytics",
-            "Candidate Report",
-            "Candidate Profile",
-            "Interview Management",
-            "Interview Feedback",
-            "Final Selection",
-            "Hiring Analytics",
-            "Email Notification History"
-        ]
-
-    elif role == "Recruiter":
-
-        menu_options = [
-            "Home",
-            "Recruiter Dashboard",
-            "Resume Screening",
-            "Candidate Shortlisting",
-            "Performance Dashboard",
-            "Recruiter Analytics",
-            "Candidate Report",
-            "Candidate Ranking",
-            "Email Notification History"
-        ]
-
-    else:
-        st.error("Unauthorized user.")
-        st.stop()
+    menu_options = role_permissions[current_role]
 
     page = st.sidebar.radio(
         "Navigate",
-        menu_options
+        menu_options,
+        key="main_navigation"
     )
 
+    # --------------------------------------------------
+    # PAGE-LEVEL SECURITY CHECK
+    # --------------------------------------------------
 
-# --------------------------------------------------
-# PAGE-LEVEL SECURITY CHECK
-# --------------------------------------------------
-
-current_role = st.session_state.get("role")
-
-admin_only_pages = [
-    "Admin Management"
-]
-
-recruiter_allowed_pages = [
-    "Home",
-    "Recruiter Dashboard",
-    "Resume Screening",
-    "Candidate Shortlisting",
-    "Performance Dashboard",
-    "Recruiter Analytics",
-    "Candidate Report",
-    "Candidate Ranking",
-    "Candidate Profile",
-    "Interview Management",
-    "Interview Feedback",
-    "Final Selection",
-    "Hiring Analytics",
-    "Email Notification History"
-]
-
-if not assessment_token:
-
-    if current_role == "Admin":
-
-        allowed_pages = [
-            "Home",
-            "Candidate Portal",
-            "Admin Management",
-            "Recruiter Dashboard",
-            "Resume Screening",
-            "Candidate Shortlisting",
-            "Aptitude Assessment",
-            "DSA Assessment",
-            "Performance Dashboard",
-            "Recruiter Analytics",
-            "Candidate Report",
-            "Candidate Ranking",
-            "Candidate Profile",
-            "Interview Management",
-            "Final Selection",
-            "Hiring Analytics",
-            "Email Notification History"
-        ]
-
-    elif current_role == "Recruiter":
-
-        allowed_pages = recruiter_allowed_pages
-
-    else:
-
-        st.error("Unauthorized access.")
-        st.stop()
-
-    if page not in allowed_pages:
+    if page not in role_permissions.get(current_role, []):
 
         st.error(
-            "Access denied. You do not have permission to access this page."
+            "Access denied. You do not have permission "
+            "to access this page."
         )
 
         st.stop()
+
+# --------------------------------------------------
+# END OF ROLE-BASED NAVIGATION
+# --------------------------------------------------
+
 # --------------------------------------------------
 # HOME
 # --------------------------------------------------
@@ -1230,6 +1310,7 @@ elif page == "Admin Management":
 
 
 
+
 elif page == "Candidate Portal":
 
     import uuid
@@ -1240,6 +1321,8 @@ elif page == "Candidate Portal":
     st.write(
         "Register and submit your resume for recruitment."
     )
+
+    MAX_RESUME_SIZE = 5 * 1024 * 1024  # 5 MB
 
     with st.form("candidate_registration"):
 
@@ -1276,7 +1359,7 @@ elif page == "Candidate Portal":
         st.subheader("Upload Resume")
 
         resume = st.file_uploader(
-            "Upload your resume (PDF only)",
+            "Upload your resume (PDF only, maximum 5 MB)",
             type=["pdf"]
         )
 
@@ -1303,13 +1386,13 @@ elif page == "Candidate Portal":
                 "Please complete all personal information."
             )
 
-        elif not re.match(email_pattern, email):
+        elif not re.fullmatch(email_pattern, email):
 
             st.error(
                 "Please enter a valid email address."
             )
 
-        elif not re.match(phone_pattern, phone):
+        elif not re.fullmatch(phone_pattern, phone):
 
             st.error(
                 "Enter a valid 10-digit Indian mobile number."
@@ -1321,12 +1404,6 @@ elif page == "Candidate Portal":
                 "Please upload your resume."
             )
 
-        elif not resume.getvalue().startswith(b"%PDF-"):
-
-            st.error(
-                "The uploaded file is not a valid PDF."
-            )
-
         elif not consent:
 
             st.error(
@@ -1335,123 +1412,205 @@ elif page == "Candidate Portal":
 
         else:
 
-            csv_path = Path("data/candidates.csv")
+            resume_bytes = resume.getvalue()
 
-            if csv_path.exists():
+            # --------------------------------------------------
+            # RESUME SIZE VALIDATION
+            # --------------------------------------------------
 
-                existing_candidates = pd.read_csv(
-                    csv_path
+            if len(resume_bytes) > MAX_RESUME_SIZE:
+
+                st.error(
+                    "Resume is too large. Maximum allowed size is 5 MB."
                 )
 
-                if (
-                    "Email" in existing_candidates.columns
-                    and existing_candidates["Email"]
-                    .astype(str)
-                    .str.lower()
-                    .eq(email)
-                    .any()
-                ):
+            # --------------------------------------------------
+            # PDF FILE VALIDATION
+            # --------------------------------------------------
+
+            elif not resume_bytes.startswith(b"%PDF-"):
+
+                st.error(
+                    "Invalid PDF file. Please upload a valid PDF resume."
+                )
+
+            else:
+
+                csv_path = Path("data/candidates.csv")
+
+                duplicate_email = False
+
+                # --------------------------------------------------
+                # DUPLICATE EMAIL CHECK
+                # --------------------------------------------------
+
+                if csv_path.exists():
+
+                    try:
+
+                        existing_candidates = pd.read_csv(
+                            csv_path
+                        )
+
+                        if "Email" in existing_candidates.columns:
+
+                            duplicate_email = (
+                                existing_candidates["Email"]
+                                .fillna("")
+                                .astype(str)
+                                .str.strip()
+                                .str.lower()
+                                .eq(email)
+                                .any()
+                            )
+
+                    except Exception:
+
+                        st.error(
+                            "Unable to read candidate records. "
+                            "Please contact the administrator."
+                        )
+
+                        st.stop()
+
+                if duplicate_email:
 
                     st.error(
                         "An application with this email already exists."
                     )
 
-                    st.stop()
+                else:
 
-            resume_folder = Path("data/resumes")
+                    # --------------------------------------------------
+                    # SECURE RANDOM RESUME FILENAME
+                    # --------------------------------------------------
 
-            resume_folder.mkdir(
-                parents=True,
-                exist_ok=True
-            )
+                    resume_folder = Path("data/resumes")
 
-            file_id = str(uuid.uuid4())
+                    file_id = str(uuid.uuid4())
 
-            file_path = resume_folder / f"{file_id}.pdf"
+                    file_path = resume_folder / f"{file_id}.pdf"
 
-            with open(file_path, "wb") as file:
+                    candidate_data = {
 
-                file.write(
-                    resume.getvalue()
-                )
+                        "Candidate ID": file_id,
+                        "Name": name,
+                        "Email": email,
+                        "Phone": phone,
+                        "Position": position,
+                        "Experience": experience,
+                        "Resume": str(file_path),
+                        "Shortlist Status": "Pending",
 
-            candidate_data = {
-                "Candidate ID": file_id,
-                "Name": name,
-                "Email": email,
-                "Phone": phone,
-                "Position": position,
-                "Experience": experience,
-                "Resume": str(file_path),
-                "Shortlist Status": "Pending",
-                "Application Date": datetime.now().strftime(
-                    "%Y-%m-%d %H:%M:%S"
-                ),
-                "Final Status": "Under Review"
-            }
+                        "Application Date": datetime.now().strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
 
-            new_candidate = pd.DataFrame(
-                [candidate_data]
-            )
+                        "Final Status": "Under Review"
+                    }
 
-            if csv_path.exists():
+                    try:
 
-                existing_candidates = pd.read_csv(
-                    csv_path
-                )
+                        # Create resume storage directory
+                        resume_folder.mkdir(
+                            parents=True,
+                            exist_ok=True
+                        )
 
-                for column in candidate_data.keys():
+                        # Save uploaded resume
+                        with open(file_path, "xb") as file:
 
-                    if column not in existing_candidates.columns:
+                            file.write(resume_bytes)
 
-                        existing_candidates[column] = ""
+                        new_candidate = pd.DataFrame(
+                            [candidate_data]
+                        )
 
-                updated_candidates = pd.concat(
-                    [
-                        existing_candidates,
-                        new_candidate
-                    ],
-                    ignore_index=True
-                )
+                        if csv_path.exists():
 
-            else:
+                            existing_candidates = pd.read_csv(
+                                csv_path
+                            )
 
-                updated_candidates = new_candidate
+                            for column in candidate_data.keys():
 
- 
-            updated_candidates.to_csv(
-                csv_path,
-                index=False
-            )
+                                if column not in existing_candidates.columns:
 
-            # Send application confirmation email
-            email_sent = send_application_confirmation(
-                name,
-                email,
-                position
-            )
+                                    existing_candidates[column] = ""
 
-            if email_sent:
-                st.success(
-                    "Application confirmation email sent successfully!"
-                )
-            else:
-                st.warning(
-                    "Application saved successfully, but confirmation email could not be sent."
-                )
+                            updated_candidates = pd.concat(
+                                [
+                                    existing_candidates,
+                                    new_candidate
+                                ],
+                                ignore_index=True
+                            )
 
-            st.success(
-                "🎉 Application submitted successfully!"
-            )
+                        else:
 
-            st.info(
-                f"Your Candidate ID: {file_id}"
-            )
+                            updated_candidates = new_candidate
 
-            st.write(
-                "Please save your Candidate ID for future reference."
-            )
+                        # Save candidate records
+                        updated_candidates.to_csv(
+                            csv_path,
+                            index=False
+                        )
 
+                        # --------------------------------------------------
+                        # APPLICATION CONFIRMATION EMAIL
+                        # --------------------------------------------------
+
+                        try:
+
+                            email_sent = send_application_confirmation(
+                                name,
+                                email,
+                                position
+                            )
+
+                        except Exception:
+
+                            email_sent = False
+
+                        if email_sent:
+
+                            st.success(
+                                "Application confirmation email sent successfully!"
+                            )
+
+                        else:
+
+                            st.warning(
+                                "Application saved successfully, "
+                                "but confirmation email could not be sent."
+                            )
+
+                        st.success(
+                            "🎉 Application submitted successfully!"
+                        )
+
+                        st.info(
+                            f"Your Candidate ID: {file_id}"
+                        )
+
+                        st.write(
+                            "Please save your Candidate ID for future reference."
+                        )
+
+                    except Exception:
+
+                        # Remove the newly uploaded resume if saving fails
+                        if file_path.exists():
+
+                            try:
+                                file_path.unlink()
+                            except OSError:
+                                pass
+
+                        st.error(
+                            "Unable to save your application. "
+                            "Please try again or contact the administrator."
+                        )
 
 # --------------------------------------------------
 # RECRUITER DASHBOARD
@@ -2920,7 +3079,7 @@ elif page == "Recruiter Analytics":
                 st.success("Candidates ranked according to their overall assessment scores.")
                 csv_report = performance.to_csv(index=False).encode("utf-8")
 
-                st.download_button(
+                secure_download_button(
                     label="📥 Download Candidate Performance Report",
                     data=csv_report,
                     file_name="HireSense_Candidate_Performance.csv",
@@ -3073,7 +3232,7 @@ elif page == "Candidate Report":
                         index=False
                     ).encode("utf-8")
 
-                    st.download_button(
+                    secure_download_button(
                         label="Download Candidate Report (CSV)",
                         data=csv_data,
                         file_name=f"candidate_report_{selected_id}.csv",
@@ -3081,7 +3240,7 @@ elif page == "Candidate Report":
                     )
                     pdf_data = create_pdf_report(report)
 
-                    st.download_button(
+                    secure_download_button(
                         label="📄 Download PDF Report",
                         data=pdf_data,
                         file_name=f"candidate_report_{selected_id}.pdf",
@@ -3374,7 +3533,7 @@ elif page == "Candidate Ranking":
 
                 report_name = f"{safe_position}_recommendations.csv"
 
-            st.download_button(
+            secure_download_button(
                 label="Download AI Recommendation Report",
                 data=csv_data,
                 file_name=report_name,
@@ -3664,26 +3823,24 @@ elif page == "Candidate Profile":
 
                     resume_file_path = Path(str(resume_path))
 
-                    if resume_file_path.exists():
+                    resume_data = read_validated_candidate_resume(
+                        resume_file_path
+                    )
 
-                        with open(
-                            resume_file_path,
-                            "rb"
-                        ) as resume_file:
+                    if resume_data is not None:
 
-                            resume_data = resume_file.read()
-
-                        st.download_button(
+                        secure_download_button(
                             label="📥 Download Candidate Resume",
                             data=resume_data,
                             file_name=resume_file_path.name,
-                            mime="application/pdf"
+                            mime="application/pdf",
+                            allowed_roles=["Admin"]
                         )
 
                     else:
 
                         st.warning(
-                            "Resume file is not available for this candidate."
+                            "Resume file is unavailable or failed security validation."
                         )
 
                 else:
@@ -3877,7 +4034,7 @@ elif page == "Candidate Profile":
                         hide_index=True
                     )
 
-                    st.download_button(
+                    secure_download_button(
                         label="📥 Download Activity Timeline",
                         data=timeline.to_csv(
                             index=False
@@ -3909,7 +4066,7 @@ elif page == "Candidate Profile":
                     index=False
                 ).encode("utf-8")
 
-                st.download_button(
+                secure_download_button(
                     label="Download Candidate Profile",
                     data=csv_data,
                     file_name=(
@@ -4749,7 +4906,7 @@ elif page == "Final Selection":
             index=False
         ).encode("utf-8")
 
-        st.download_button(
+        secure_download_button(
             label="Download Selection Report (CSV)",
             data=csv_data,
             file_name="HireSense_Final_Selection_Report.csv",
@@ -4919,7 +5076,7 @@ elif page == "Hiring Analytics":
             index=False
         ).encode("utf-8")
 
-        st.download_button(
+        secure_download_button(
             "Download Hiring Analytics CSV",
             data=analytics_csv,
             file_name="HireSense_Hiring_Analytics.csv",
@@ -5028,7 +5185,7 @@ elif page == "Email Notification History":
             index=False
         ).encode("utf-8")
 
-        st.download_button(
+        secure_download_button(
             label="Download Email History (CSV)",
             data=csv_data,
             file_name="HireSense_Email_History.csv",

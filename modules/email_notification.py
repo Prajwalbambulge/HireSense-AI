@@ -1,28 +1,206 @@
 
 import smtplib
-import streamlit as st
 import ssl
+import re
+import math
+import streamlit as st
 
+from urllib.parse import urlsplit
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 
 # --------------------------------------------------
 # EMAIL CONFIGURATION
 # --------------------------------------------------
 
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = 465
+SMTP_TIMEOUT = 30
+
+MAX_EMAIL_BODY_LENGTH = 100000
+
+EMAIL_REGEX = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+)
+
+
+# --------------------------------------------------
+# CONFIGURATION HELPERS
+# --------------------------------------------------
+
 def get_email_credentials():
 
-    sender_email = st.secrets.get(
-        "EMAIL_ADDRESS",
-        ""
+    try:
+        sender_email = str(
+            st.secrets.get("EMAIL_ADDRESS", "")
+        ).strip()
+
+        sender_password = str(
+            st.secrets.get("EMAIL_PASSWORD", "")
+        ).strip()
+
+        return sender_email, sender_password
+
+    except Exception:
+        return "", ""
+
+
+# --------------------------------------------------
+# VALIDATION HELPERS
+# --------------------------------------------------
+
+def is_valid_email(email_address):
+
+    if not isinstance(email_address, str):
+        return False
+
+    email_address = email_address.strip()
+
+    if not email_address or len(email_address) > 254:
+        return False
+
+    _, parsed_address = parseaddr(email_address)
+
+    if parsed_address != email_address:
+        return False
+
+    if not EMAIL_REGEX.fullmatch(parsed_address):
+        return False
+
+    local_part, domain = parsed_address.rsplit("@", 1)
+
+    if len(local_part) > 64 or len(domain) > 253:
+        return False
+
+    if ".." in local_part or ".." in domain:
+        return False
+
+    if local_part.startswith(".") or local_part.endswith("."):
+        return False
+
+    if domain.startswith("-") or domain.endswith("-"):
+        return False
+
+    return True
+
+
+def validate_text(value, field_name="Value", max_length=500):
+
+    if not isinstance(value, str):
+        return False
+
+    value = value.strip()
+
+    if not value or len(value) > max_length:
+        return False
+
+    if "\n" in value or "\r" in value:
+        return False
+
+    return True
+
+
+def validate_score(score):
+
+    if isinstance(score, bool):
+        return False
+
+    try:
+        value = float(score)
+
+    except (TypeError, ValueError):
+        return False
+
+    return (
+        math.isfinite(value)
+        and 0 <= value <= 100
     )
 
-    sender_password = st.secrets.get(
-        "EMAIL_PASSWORD",
-        ""
-    )
 
-    return sender_email, sender_password
+def validate_assessment_link(link):
+
+    if not isinstance(link, str):
+        return False
+
+    link = link.strip()
+
+    if not link or len(link) > 2048:
+        return False
+
+    if any(character.isspace() for character in link):
+        return False
+
+    try:
+        parsed = urlsplit(link)
+
+        return (
+            parsed.scheme in ("http", "https")
+            and bool(parsed.netloc)
+            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
+        )
+
+    except Exception:
+        return False
+
+
+# --------------------------------------------------
+# CREATE EMAIL MESSAGE
+# --------------------------------------------------
+
+def create_email_message(subject, candidate_email, body):
+
+    sender_email, sender_password = get_email_credentials()
+
+    if not sender_email or not sender_password:
+        raise ValueError(
+            "Email credentials are not configured."
+        )
+
+    if not is_valid_email(sender_email):
+        raise ValueError(
+            "Sender email configuration is invalid."
+        )
+
+    if not is_valid_email(candidate_email):
+        raise ValueError(
+            "Candidate email address is invalid."
+        )
+
+    if not isinstance(subject, str):
+        raise ValueError("Invalid email subject.")
+
+    subject = subject.strip()
+
+    if (
+        not subject
+        or len(subject) > 200
+        or "\n" in subject
+        or "\r" in subject
+    ):
+        raise ValueError("Invalid email subject.")
+
+    if not isinstance(body, str):
+        raise ValueError("Invalid email body.")
+
+    if not body.strip():
+        raise ValueError("Email body cannot be empty.")
+
+    if len(body) > MAX_EMAIL_BODY_LENGTH:
+        raise ValueError("Email body is too large.")
+
+    message = EmailMessage()
+
+    message["Subject"] = subject
+    message["From"] = sender_email
+    message["To"] = candidate_email.strip()
+
+    message.set_content(body)
+
+    return message
 
 
 # --------------------------------------------------
@@ -31,20 +209,46 @@ def get_email_credentials():
 
 def send_email(message):
 
+    if not isinstance(message, EmailMessage):
+        return False, "Invalid email message."
+
     sender_email, sender_password = get_email_credentials()
 
     if not sender_email or not sender_password:
+        return False, (
+            "Email credentials are missing. Configure "
+            "EMAIL_ADDRESS and EMAIL_PASSWORD in Streamlit secrets."
+        )
 
-        return False, "Gmail credentials are missing."
+    if not is_valid_email(sender_email):
+        return False, (
+            "The configured sender email address is invalid."
+        )
 
     try:
+
+        message_sender = str(
+            message.get("From", "")
+        ).strip()
+
+        if message_sender != sender_email:
+            return False, (
+                "Email sender does not match the configured account."
+            )
+
+        recipient = str(
+            message.get("To", "")
+        ).strip()
+
+        if not is_valid_email(recipient):
+            return False, "Invalid email recipient."
 
         context = ssl.create_default_context()
 
         with smtplib.SMTP_SSL(
-            "smtp.gmail.com",
-            465,
-            timeout=30,
+            SMTP_HOST,
+            SMTP_PORT,
+            timeout=SMTP_TIMEOUT,
             context=context
         ) as server:
 
@@ -57,31 +261,12 @@ def send_email(message):
 
         return True, "Email sent successfully!"
 
-    except Exception as error:
+    except Exception:
 
         return False, (
-            f"Email sending failed: "
-            f"{type(error).__name__}: {error}"
+            "Email sending failed. Check the SMTP configuration "
+            "and Gmail App Password, then try again."
         )
-
-
-# --------------------------------------------------
-# CREATE EMAIL MESSAGE
-# --------------------------------------------------
-
-def create_email_message(subject, candidate_email, body):
-
-    sender_email, sender_password = get_email_credentials()
-
-    message = EmailMessage()
-
-    message["Subject"] = subject
-    message["From"] = sender_email
-    message["To"] = candidate_email
-
-    message.set_content(body)
-
-    return message
 
 
 # --------------------------------------------------
@@ -94,11 +279,11 @@ def send_assessment_email(
     assessment_link
 ):
 
-    sender_email, sender_password = get_email_credentials()
+    if not validate_text(candidate_name, "Candidate name"):
+        return False, "Invalid candidate name."
 
-    if not sender_email or not sender_password:
-
-        return False, "Gmail credentials are missing."
+    if not validate_assessment_link(assessment_link):
+        return False, "Invalid assessment link."
 
     try:
 
@@ -106,14 +291,14 @@ def send_assessment_email(
             "HireSense AI - Assessment Invitation",
             candidate_email,
             f"""
-Hello {candidate_name},
+Hello {candidate_name.strip()},
 
 Congratulations! Your application has been shortlisted.
 
 You are invited to complete your HireSense AI assessment.
 
 Your Assessment Link:
-{assessment_link}
+{assessment_link.strip()}
 
 Please complete your assessment within 48 hours.
 
@@ -124,9 +309,12 @@ HireSense AI Recruitment Team
 
         return send_email(message)
 
-    except Exception as error:
+    except Exception:
 
-        return False, str(error)
+        return False, (
+            "Could not prepare the assessment email. "
+            "Check the candidate details and email configuration."
+        )
 
 
 # --------------------------------------------------
@@ -139,10 +327,10 @@ def send_application_confirmation(
     position
 ):
 
-    sender_email, sender_password = get_email_credentials()
+    if not validate_text(candidate_name, "Candidate name"):
+        return False
 
-    if not sender_email or not sender_password:
-
+    if not validate_text(position, "Position"):
         return False
 
     try:
@@ -151,7 +339,7 @@ def send_application_confirmation(
             "HireSense AI - Application Received",
             candidate_email,
             f"""
-Dear {candidate_name},
+Dear {candidate_name.strip()},
 
 Thank you for applying through HireSense AI!
 
@@ -159,8 +347,8 @@ Your application has been successfully received.
 
 Application Details:
 
-Position: {position}
-Email: {candidate_email}
+Position: {position.strip()}
+Email: {candidate_email.strip()}
 
 Your application is currently under review.
 
@@ -175,13 +363,7 @@ HireSense AI Recruitment Team
 
         return success
 
-    except Exception as error:
-
-        print(
-            "Application confirmation email failed:",
-            error
-        )
-
+    except Exception:
         return False
 
 
@@ -196,29 +378,32 @@ def send_shortlisting_email(
     position
 ):
 
-    sender_email, sender_password = get_email_credentials()
+    if not validate_text(candidate_name, "Candidate name"):
+        return False, "Invalid candidate name."
 
-    if not sender_email or not sender_password:
+    if not validate_text(position, "Position"):
+        return False, "Invalid position."
 
-        return False, "Gmail credentials are missing."
+    if not isinstance(status, str):
+        return False, "Invalid candidate status."
 
-    try:
+    normalized_status = status.strip().lower()
 
-        if status.lower() in [
-            "approved",
-            "shortlisted"
-        ]:
+    if normalized_status in [
+        "approved",
+        "shortlisted"
+    ]:
 
-            subject = (
-                "HireSense AI - You Have Been Shortlisted"
-            )
+        subject = (
+            "HireSense AI - You Have Been Shortlisted"
+        )
 
-            body = f"""
-Dear {candidate_name},
+        body = f"""
+Dear {candidate_name.strip()},
 
 Congratulations!
 
-Your application for {position} has been shortlisted.
+Your application for {position.strip()} has been shortlisted.
 
 You will receive further instructions about the assessment process.
 
@@ -226,19 +411,17 @@ Regards,
 HireSense AI Recruitment Team
 """
 
-        elif status.lower() in [
-            "rejected",
-            "not selected"
-        ]:
+    elif normalized_status in [
+        "rejected",
+        "not selected"
+    ]:
 
-            subject = (
-                "HireSense AI - Application Update"
-            )
+        subject = "HireSense AI - Application Update"
 
-            body = f"""
-Dear {candidate_name},
+        body = f"""
+Dear {candidate_name.strip()},
 
-Thank you for applying for {position} through HireSense AI.
+Thank you for applying for {position.strip()} through HireSense AI.
 
 After reviewing your application, we regret to inform you
 that you have not been shortlisted at this stage.
@@ -249,11 +432,13 @@ Regards,
 HireSense AI Recruitment Team
 """
 
-        else:
+    else:
 
-            return False, (
-                "No notification available for this status."
-            )
+        return False, (
+            "No notification available for this status."
+        )
+
+    try:
 
         message = create_email_message(
             subject,
@@ -263,9 +448,12 @@ HireSense AI Recruitment Team
 
         return send_email(message)
 
-    except Exception as error:
+    except Exception:
 
-        return False, str(error)
+        return False, (
+            "Could not prepare the shortlisting email. "
+            "Check the candidate details and email configuration."
+        )
 
 
 # --------------------------------------------------
@@ -274,20 +462,57 @@ HireSense AI Recruitment Team
 
 def send_assessment_result_email(report):
 
-    sender_email, sender_password = get_email_credentials()
+    if not isinstance(report, dict):
+        return False, "Invalid assessment report."
 
-    if not sender_email or not sender_password:
+    required_fields = [
+        "Email",
+        "Candidate Name",
+        "Position",
+        "Candidate ID",
+        "Aptitude Score",
+        "DSA Score",
+        "Overall Score",
+        "Recommendation"
+    ]
 
-        return False, "Gmail credentials are missing."
+    if any(
+        report.get(field) is None
+        for field in required_fields
+    ):
+        return False, "Assessment report is incomplete."
 
     if (
-        report.get("Aptitude Score") is None
-        or report.get("DSA Score") is None
+        not validate_score(report["Aptitude Score"])
+        or not validate_score(report["DSA Score"])
+        or not validate_score(report["Overall Score"])
     ):
+        return False, "Assessment scores are invalid."
 
-        return False, (
-            "Both assessments are not completed yet."
-        )
+    if not validate_text(
+        report["Candidate Name"],
+        "Candidate name"
+    ):
+        return False, "Invalid candidate name."
+
+    if not validate_text(
+        report["Position"],
+        "Position"
+    ):
+        return False, "Invalid position."
+
+    if not validate_text(
+        report["Candidate ID"],
+        "Candidate ID",
+        max_length=100
+    ):
+        return False, "Invalid candidate ID."
+
+    if not validate_text(
+        report["Recommendation"],
+        "Recommendation"
+    ):
+        return False, "Invalid recommendation."
 
     try:
 
@@ -307,9 +532,9 @@ Candidate ID: {report['Candidate ID']}
 
 Assessment Performance:
 
-Aptitude Score: {report['Aptitude Score']}%
-DSA Score: {report['DSA Score']}%
-Overall Score: {report['Overall Score']}%
+Aptitude Score: {float(report['Aptitude Score']):.2f}%
+DSA Score: {float(report['DSA Score']):.2f}%
+Overall Score: {float(report['Overall Score']):.2f}%
 
 Performance Recommendation:
 {report['Recommendation']}
@@ -323,9 +548,12 @@ HireSense AI Recruitment Team
 
         return send_email(message)
 
-    except Exception as error:
+    except Exception:
 
-        return False, str(error)
+        return False, (
+            "Could not prepare the assessment result email. "
+            "Check the report data and email configuration."
+        )
 
 
 # --------------------------------------------------
@@ -343,25 +571,37 @@ def send_interview_invitation(
     meeting_link=""
 ):
 
-    sender_email, sender_password = get_email_credentials()
+    fields = [
+        (candidate_name, "Candidate name"),
+        (position, "Position"),
+        (interview_date, "Interview date"),
+        (interview_time, "Interview time"),
+        (interviewer, "Interviewer"),
+        (interview_type, "Interview type")
+    ]
 
-    if not sender_email or not sender_password:
+    for value, field_name in fields:
 
-        return False, "Gmail credentials are missing."
+        if not validate_text(value, field_name):
+            return False, f"Invalid {field_name.lower()}."
+
+    if meeting_link:
+
+        if not validate_assessment_link(meeting_link):
+            return False, "Invalid interview meeting link."
+
+        meeting_information = meeting_link.strip()
+
+    else:
+        meeting_information = "Will be shared separately."
 
     try:
-
-        meeting_information = (
-            meeting_link
-            if meeting_link
-            else "Will be shared separately."
-        )
 
         message = create_email_message(
             "HireSense AI - Interview Invitation",
             candidate_email,
             f"""
-Dear {candidate_name},
+Dear {candidate_name.strip()},
 
 Congratulations!
 
@@ -369,15 +609,15 @@ You are invited for an interview through HireSense AI.
 
 INTERVIEW DETAILS:
 
-Position: {position}
+Position: {position.strip()}
 
-Interview Date: {interview_date}
+Interview Date: {interview_date.strip()}
 
-Interview Time: {interview_time}
+Interview Time: {interview_time.strip()}
 
-Interviewer: {interviewer}
+Interviewer: {interviewer.strip()}
 
-Interview Type: {interview_type}
+Interview Type: {interview_type.strip()}
 
 Meeting Link:
 {meeting_information}
@@ -393,12 +633,13 @@ HireSense AI Recruitment Team
 
         return send_email(message)
 
-    except Exception as error:
+    except Exception:
 
         return False, (
-            f"Interview email failed: "
-            f"{type(error).__name__}: {error}"
+            "Could not prepare the interview email. "
+            "Check the candidate details and email configuration."
         )
+
 
 # --------------------------------------------------
 # SEND FINAL SELECTION RESULT EMAIL
@@ -412,27 +653,35 @@ def send_final_selection_email(
     decision
 ):
 
-    if not candidate_email or "@" not in candidate_email:
+    if not validate_text(candidate_name, "Candidate name"):
+        return False, "Invalid candidate name."
 
-        return False, "Invalid candidate email address."
+    if not validate_text(position, "Position"):
+        return False, "Invalid position."
 
-    try:
+    if not validate_score(final_score):
+        return False, "Invalid final performance score."
 
-        decision = str(decision).strip().title()
+    if not isinstance(decision, str):
+        return False, "Invalid final decision."
 
-        if decision == "Select":
+    normalized_decision = decision.strip().title()
 
-            subject = "HireSense AI - Congratulations! You Are Selected"
+    if normalized_decision == "Select":
 
-            body = f"""
-Dear {candidate_name},
+        subject = (
+            "HireSense AI - Congratulations! You Are Selected"
+        )
+
+        body = f"""
+Dear {candidate_name.strip()},
 
 Congratulations!
 
 We are pleased to inform you that you have been selected
-for the position of {position}.
+for the position of {position.strip()}.
 
-Your Final Performance Score: {final_score}/100
+Your Final Performance Score: {float(final_score):.2f}/100
 
 Our recruitment team will contact you regarding the
 next steps in the hiring process.
@@ -443,19 +692,19 @@ Best Regards,
 HireSense AI Recruitment Team
 """
 
-        elif decision == "Hold":
+    elif normalized_decision == "Hold":
 
-            subject = "HireSense AI - Application Update"
+        subject = "HireSense AI - Application Update"
 
-            body = f"""
-Dear {candidate_name},
+        body = f"""
+Dear {candidate_name.strip()},
 
 Thank you for participating in the recruitment process
-for the position of {position}.
+for the position of {position.strip()}.
 
 Your application is currently on hold for further review.
 
-Your Final Performance Score: {final_score}/100
+Your Final Performance Score: {float(final_score):.2f}/100
 
 Our recruitment team will update you when a final
 decision is available.
@@ -464,19 +713,19 @@ Regards,
 HireSense AI Recruitment Team
 """
 
-        elif decision == "Reject":
+    elif normalized_decision == "Reject":
 
-            subject = "HireSense AI - Recruitment Update"
+        subject = "HireSense AI - Recruitment Update"
 
-            body = f"""
-Dear {candidate_name},
+        body = f"""
+Dear {candidate_name.strip()},
 
-Thank you for your interest in the position of {position}.
+Thank you for your interest in the position of {position.strip()}.
 
 After reviewing your overall performance, we regret to
 inform you that you have not been selected at this stage.
 
-Your Final Performance Score: {final_score}/100
+Your Final Performance Score: {float(final_score):.2f}/100
 
 We appreciate your time and effort and wish you success
 in your future career.
@@ -485,9 +734,13 @@ Regards,
 HireSense AI Recruitment Team
 """
 
-        else:
+    else:
 
-            return False, "No email available for this decision."
+        return False, (
+            "No email available for this decision."
+        )
+
+    try:
 
         message = create_email_message(
             subject,
@@ -497,9 +750,9 @@ HireSense AI Recruitment Team
 
         return send_email(message)
 
-    except Exception as error:
+    except Exception:
 
         return False, (
-            f"Final selection email failed: "
-            f"{type(error).__name__}: {error}"
+            "Could not prepare the final selection email. "
+            "Check the candidate details and email configuration."
         )
